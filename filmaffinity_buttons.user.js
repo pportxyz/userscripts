@@ -20,8 +20,7 @@
             apiKey: 'PON_AQUI_TU_RADARR_API_KEY',
             // Déjalo en null para usar automáticamente el primero configurado en Radarr
             qualityProfileId: null,
-            // Biblioteca seleccionada por defecto en el desplegable (null = primera configurada en Radarr)
-            rootFolderPath: '/mnt/tank/storage/movies',
+            rootFolderPath: null,
             searchOnAdd: true,
         },
         sonarr: {
@@ -29,8 +28,7 @@
             apiKey: 'PON_AQUI_TU_SONARR_API_KEY',
             // Déjalo en null para usar automáticamente el primero configurado en Sonarr
             qualityProfileId: null,
-            // Biblioteca seleccionada por defecto en el desplegable (null = primera configurada en Sonarr)
-            rootFolderPath: '/mnt/tank/storage/tvshows',
+            rootFolderPath: null,
             searchOnAdd: true,
         },
     };
