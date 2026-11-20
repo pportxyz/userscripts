@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         FilmAffinity: Auto-Add a Radarr / Sonarr
 // @namespace    http://tampermonkey.net/
-// @version      2.0
-// @description  Detecta película o serie en FilmAffinity, busca su TMDB/TVDB ID y permite añadirla en 1 clic a Radarr o Sonarr.
+// @version      2.1
+// @description  Detecta película o serie en FilmAffinity, busca su TMDB/TVDB ID y permite añadirla en 1 clic a Radarr o Sonarr eligiendo la biblioteca de destino.
 // @match        https://www.filmaffinity.com/es/film*.html
 // @grant        GM_xmlhttpRequest
 // @connect      radarr.laniakea.wtf
@@ -20,7 +20,8 @@
             apiKey: 'PON_AQUI_TU_RADARR_API_KEY',
             // Déjalo en null para usar automáticamente el primero configurado en Radarr
             qualityProfileId: null,
-            rootFolderPath: null,
+            // Biblioteca seleccionada por defecto en el desplegable (null = primera configurada en Radarr)
+            rootFolderPath: '/mnt/tank/storage/movies',
             searchOnAdd: true,
         },
         sonarr: {
@@ -28,13 +29,15 @@
             apiKey: 'PON_AQUI_TU_SONARR_API_KEY',
             // Déjalo en null para usar automáticamente el primero configurado en Sonarr
             qualityProfileId: null,
-            rootFolderPath: null,
+            // Biblioteca seleccionada por defecto en el desplegable (null = primera configurada en Sonarr)
+            rootFolderPath: '/mnt/tank/storage/tvshows',
             searchOnAdd: true,
         },
     };
     // ===================================================
 
     const BUTTON_ID = 'arr-auto-button';
+    const FOLDER_SELECT_ID = 'arr-folder-select';
 
     // Wrapper de GM_xmlhttpRequest como Promise
     function arrRequest(service, method, endpoint, body = null) {
@@ -159,14 +162,108 @@
         return { match, existing };
     }
 
+    // Normaliza rutas eliminando barras finales sobrantes
+    function normalizePath(path) {
+        if (!path) return '';
+        const trimmed = path.trim();
+        return trimmed.length > 1 ? trimmed.replace(/\/+$/, '') : trimmed;
+    }
+
+    // Obtiene las bibliotecas (root folders) configuradas en Radarr/Sonarr
+    async function getRootFolders(service) {
+        const folders = await arrRequest(service, 'GET', '/api/v3/rootfolder');
+        if (!Array.isArray(folders)) return [];
+        return folders.filter((f) => f && typeof f.path === 'string' && f.path.trim() !== '');
+    }
+
+    // Resuelve la biblioteca por defecto entre las disponibles
+    function resolveDefaultRootFolder(folders, configuredDefault) {
+        const target = normalizePath(configuredDefault);
+        if (target) {
+            const found = folders.find((f) => normalizePath(f.path) === target);
+            if (found) return found.path;
+        }
+        return folders[0]?.path || configuredDefault || null;
+    }
+
+    // Genera una etiqueta compacta y única para cada ruta en el desplegable
+    function formatFolderLabel(path, allPaths) {
+        const segments = normalizePath(path).split('/').filter(Boolean);
+        if (segments.length === 0) return path;
+
+        const last = segments[segments.length - 1];
+        const sameLast = allPaths.filter((p) => {
+            const segs = normalizePath(p).split('/').filter(Boolean);
+            return segs[segs.length - 1] === last;
+        });
+        if (sameLast.length <= 1) return last;
+
+        if (segments.length >= 2) {
+            const lastTwo = segments.slice(-2).join('/');
+            const sameLastTwo = allPaths.filter((p) => {
+                const segs = normalizePath(p).split('/').filter(Boolean);
+                return segs.slice(-2).join('/') === lastTwo;
+            });
+            if (sameLastTwo.length <= 1) return lastTwo;
+        }
+
+        return path;
+    }
+
+    // Crea el menú desplegable de bibliotecas compatibles
+    function createFolderSelect(folders, defaultPath) {
+        const paths = folders.map((f) => f.path);
+        if (defaultPath && !paths.some((p) => normalizePath(p) === normalizePath(defaultPath))) {
+            paths.unshift(defaultPath);
+        }
+        if (paths.length === 0) return null;
+
+        const select = document.createElement('select');
+        select.id = FOLDER_SELECT_ID;
+        select.setAttribute('aria-label', 'Biblioteca de destino');
+        Object.assign(select.style, {
+            marginLeft: '6px',
+            padding: '2px 6px',
+            fontSize: '12px',
+            lineHeight: '1.3',
+            borderRadius: '4px',
+            border: '1px solid rgba(128, 128, 128, 0.45)',
+            backgroundColor: '#fff',
+            color: '#222',
+            cursor: 'pointer',
+            maxWidth: '170px',
+            verticalAlign: 'middle',
+        });
+
+        for (const path of paths) {
+            const opt = document.createElement('option');
+            opt.value = path;
+            opt.textContent = formatFolderLabel(path, paths);
+            opt.title = path;
+            if (defaultPath && normalizePath(path) === normalizePath(defaultPath)) {
+                opt.selected = true;
+            }
+            select.appendChild(opt);
+        }
+
+        const updateTitle = () => {
+            select.title = `Biblioteca de destino: ${select.value}`;
+        };
+        updateTitle();
+        select.addEventListener('change', updateTitle);
+        select.addEventListener('click', (e) => e.stopPropagation());
+
+        return select;
+    }
+
     // Añade la película o serie a Radarr/Sonarr
-    async function addMedia(meta, match) {
+    async function addMedia(meta, match, selectedRootFolderPath = null) {
         const cfg = CONFIG[meta.service];
 
-        let rootFolderPath = cfg.rootFolderPath;
+        let rootFolderPath = selectedRootFolderPath || cfg.rootFolderPath;
         if (!rootFolderPath) {
-            const folders = await arrRequest(meta.service, 'GET', '/api/v3/rootfolder');
-            if (!folders?.length) throw new Error('No hay root folders configurados.');
+            const folders = await getRootFolders(meta.service);
+            if (!folders.length) throw new Error('No hay root folders configurados.');
             rootFolderPath = folders[0].path;
         }
 
@@ -206,7 +303,7 @@
         }
     }
 
-    // Construye e inserta el botón único
+    // Construye e inserta el botón único y el selector de biblioteca
     async function init() {
         const container = document.querySelector('.add-movie-list-cont');
         if (!container || document.getElementById(BUTTON_ID)) return;
@@ -223,6 +320,10 @@
         const inner = document.createElement('div');
         inner.className = 'add-movie-list-info';
         inner.style.marginLeft = '8px';
+        inner.style.display = 'inline-flex';
+        inner.style.alignItems = 'center';
+        inner.style.flexWrap = 'wrap';
+        inner.style.gap = '4px';
 
         const btn = document.createElement('a');
         btn.id = BUTTON_ID;
@@ -237,7 +338,13 @@
         container.appendChild(wrapper);
 
         try {
-            const { match, existing } = await lookupMedia(meta);
+            const [{ match, existing }, rootFolders] = await Promise.all([
+                lookupMedia(meta),
+                getRootFolders(meta.service).catch((err) => {
+                    console.warn('[FA -> Arr] No se pudieron cargar las bibliotecas:', err);
+                    return [];
+                }),
+            ]);
 
             if (existing) {
                 const itemUrl = meta.isSeries
@@ -255,6 +362,12 @@
                 return;
             }
 
+            const defaultFolder = resolveDefaultRootFolder(rootFolders, CONFIG[meta.service].rootFolderPath);
+            const folderSelect = createFolderSelect(rootFolders, defaultFolder);
+            if (folderSelect) {
+                inner.appendChild(folderSelect);
+            }
+
             const extId = meta.isSeries ? `TVDB: ${match.tvdbId}` : `TMDB: ${match.tmdbId}`;
             btn.textContent = `+ Añadir a ${serviceLabel}`;
             btn.title = `${match.title} (${match.year}) — ${extId}`;
@@ -263,21 +376,29 @@
                 e.preventDefault();
                 if (btn.dataset.busy === '1') return;
                 btn.dataset.busy = '1';
+                if (folderSelect) folderSelect.disabled = true;
                 btn.textContent = `⏳ Añadiendo a ${serviceLabel}...`;
 
+                const chosenFolder = folderSelect?.value || defaultFolder || null;
+
                 try {
-                    const added = await addMedia(meta, match);
+                    const added = await addMedia(meta, match, chosenFolder);
                     const itemUrl = meta.isSeries
                         ? `${baseUrl}/series/${added.titleSlug}`
                         : `${baseUrl}/movie/${added.tmdbId}`;
                     btn.textContent = `✓ Añadido a ${serviceLabel}`;
                     btn.href = itemUrl;
+                    if (chosenFolder) {
+                        btn.title = `${match.title} (${match.year}) añadido a ${chosenFolder}`;
+                    }
+                    if (folderSelect) folderSelect.remove();
                     // Reemplazar listener para que el siguiente clic abra la ficha
                     const clone = btn.cloneNode(true);
                     btn.replaceWith(clone);
                 } catch (err) {
                     console.error('[FA -> Arr] Error al añadir:', err);
                     btn.dataset.busy = '0';
+                    if (folderSelect) folderSelect.disabled = false;
                     btn.textContent = `❌ Error (abrir ${serviceLabel})`;
                     btn.title = err.message;
                 }
