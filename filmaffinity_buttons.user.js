@@ -170,6 +170,7 @@
     // Obtiene las bibliotecas (root folders) configuradas en Radarr/Sonarr
     async function getRootFolders(service) {
         const folders = await arrRequest(service, 'GET', '/api/v3/rootfolder');
+        console.log(`[FA -> Arr] Root folders (${service}):`, folders);
         if (!Array.isArray(folders)) return [];
         return folders.filter((f) => f && typeof f.path === 'string' && f.path.trim() !== '');
     }
@@ -181,62 +182,57 @@
             const found = folders.find((f) => normalizePath(f.path) === target);
             if (found) return found.path;
         }
-        return folders[0]?.path || configuredDefault || null;
+        return folders[0]?.path || null;
     }
 
-    // Genera una etiqueta compacta y única para cada ruta en el desplegable
-    function formatFolderLabel(path, allPaths) {
+    // Calcula el número de segmentos de directorio comunes para eliminar el prefijo de forma homogénea
+    function getCommonPrefixLength(paths) {
+        const splitPaths = paths.map((p) => normalizePath(p).split('/').filter(Boolean));
+        if (splitPaths.length === 0) return 0;
+        if (splitPaths.length === 1) return Math.max(0, splitPaths[0].length - 1);
+
+        const minLen = Math.min(...splitPaths.map((s) => s.length));
+        let common = 0;
+        while (common < minLen - 1 && splitPaths.every((s) => s[common] === splitPaths[0][common])) {
+            common++;
+        }
+        return common;
+    }
+
+    // Elimina el prefijo común de cada ruta para mostrar etiquetas homogéneas
+    function formatFolderLabel(path, commonPrefixLen) {
         const segments = normalizePath(path).split('/').filter(Boolean);
         if (segments.length === 0) return path;
-
-        const last = segments[segments.length - 1];
-        const sameLast = allPaths.filter((p) => {
-            const segs = normalizePath(p).split('/').filter(Boolean);
-            return segs[segs.length - 1] === last;
-        });
-        if (sameLast.length <= 1) return last;
-
-        if (segments.length >= 2) {
-            const lastTwo = segments.slice(-2).join('/');
-            const sameLastTwo = allPaths.filter((p) => {
-                const segs = normalizePath(p).split('/').filter(Boolean);
-                return segs.slice(-2).join('/') === lastTwo;
-            });
-            if (sameLastTwo.length <= 1) return lastTwo;
-        }
-
-        return path;
+        return segments.slice(commonPrefixLen).join('/') || segments[segments.length - 1];
     }
 
     // Crea el menú desplegable de bibliotecas compatibles
     function createFolderSelect(folders, defaultPath) {
         const paths = folders.map((f) => f.path);
-        if (defaultPath && !paths.some((p) => normalizePath(p) === normalizePath(defaultPath))) {
-            paths.unshift(defaultPath);
-        }
         if (paths.length === 0) return null;
+
+        const commonPrefixLen = getCommonPrefixLength(paths);
 
         const select = document.createElement('select');
         select.id = FOLDER_SELECT_ID;
         select.setAttribute('aria-label', 'Biblioteca de destino');
         Object.assign(select.style, {
-            marginLeft: '6px',
-            padding: '2px 6px',
+            width: '100%',
+            boxSizing: 'border-box',
+            margin: '0',
+            padding: '4px 6px',
             fontSize: '12px',
             lineHeight: '1.3',
             borderRadius: '4px',
             border: '1px solid rgba(128, 128, 128, 0.45)',
-            backgroundColor: '#fff',
-            color: '#222',
             cursor: 'pointer',
-            maxWidth: '170px',
-            verticalAlign: 'middle',
+            textOverflow: 'ellipsis',
         });
 
         for (const path of paths) {
             const opt = document.createElement('option');
             opt.value = path;
-            opt.textContent = formatFolderLabel(path, paths);
+            opt.textContent = formatFolderLabel(path, commonPrefixLen);
             opt.title = path;
             if (defaultPath && normalizePath(path) === normalizePath(defaultPath)) {
                 opt.selected = true;
@@ -314,22 +310,33 @@
 
         const wrapper = document.createElement('div');
         wrapper.className = 'add-text-content';
+        wrapper.style.width = '100%';
+        wrapper.style.boxSizing = 'border-box';
 
         const inner = document.createElement('div');
         inner.className = 'add-movie-list-info';
-        inner.style.marginLeft = '8px';
-        inner.style.display = 'inline-flex';
-        inner.style.alignItems = 'center';
-        inner.style.flexWrap = 'wrap';
-        inner.style.gap = '4px';
+        Object.assign(inner.style, {
+            marginLeft: '0',
+            width: '100%',
+            boxSizing: 'border-box',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'stretch',
+            gap: '6px',
+        });
 
         const btn = document.createElement('a');
         btn.id = BUTTON_ID;
         btn.href = `${baseUrl}/add/new?term=${encodeURIComponent(meta.title)}`;
         btn.target = '_blank';
         btn.textContent = `⏳ Buscando en ${serviceLabel}...`;
-        btn.style.display = 'inline-block';
-        btn.style.cursor = 'pointer';
+        Object.assign(btn.style, {
+            display: 'block',
+            width: '100%',
+            boxSizing: 'border-box',
+            textAlign: 'center',
+            cursor: 'pointer',
+        });
 
         inner.appendChild(btn);
         wrapper.appendChild(inner);
