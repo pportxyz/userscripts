@@ -1,16 +1,19 @@
 // ==UserScript==
-// @name         Radarr / Sonarr: FilmAffinity Rating & Link
+// @name         Radarr / Sonarr / Seerr: FilmAffinity Rating & Link
 // @namespace    http://tampermonkey.net/
-// @version      1.6
-// @description  Displays the FilmAffinity (ES) rating and direct link on Radarr and Sonarr detail pages, styled natively alongside IMDb/TMDB/Trakt ratings. Uses Wikidata ID resolution with FilmAffinity search fallback and local caching.
+// @version      1.7.1
+// @description  Displays the FilmAffinity (ES) rating and direct link on Radarr, Sonarr, and Seerr detail pages, styled natively alongside IMDb/TMDB/RT/Trakt ratings. Uses Wikidata ID resolution with FilmAffinity search fallback and shared local caching.
 // @match        https://radarr.laniakea.wtf/*
 // @match        https://sonarr.laniakea.wtf/*
+// @match        https://seerr.laniakea.wtf/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        unsafeWindow
 // @connect      query.wikidata.org
 // @connect      www.filmaffinity.com
+// @downloadURL  https://raw.githubusercontent.com/pportxyz/tampermonkey/main/arr_filmaffinity_score.user.js
+// @updateURL    https://raw.githubusercontent.com/pportxyz/tampermonkey/main/arr_filmaffinity_score.user.js
 // @license      MIT
 // ==/UserScript==
 
@@ -37,9 +40,11 @@
     const FA_FAVICON_PRIMARY = 'https://www.google.com/s2/favicons?domain=www.filmaffinity.com&sz=64';
     const FA_FAVICON_FALLBACK = 'https://www.filmaffinity.com/favicon.ico';
 
-    // Official FilmAffinity favicon sized to match native Radarr/Sonarr rating icons
-    function buildFaIconHtml(sizePx = 24) {
-        const s = Math.max(22, Math.min(28, Math.round(sizePx)));
+    // Official FilmAffinity favicon sized to match native rating icons
+    function buildFaIconHtml(sizePx = 24, isSeerr = false) {
+        const minPx = isSeerr ? 16 : 22;
+        const maxPx = isSeerr ? 20 : 28;
+        const s = Math.max(minPx, Math.min(maxPx, Math.round(sizePx)));
         return `<img class="arr-fa-icon" src="${FA_FAVICON_PRIMARY}" onerror="this.onerror=null;this.src='${FA_FAVICON_FALLBACK}';" width="${s}" height="${s}" alt="FilmAffinity" />`;
     }
 
@@ -125,6 +130,54 @@
             #${BADGE_ID} button.arr-fa-refresh:hover {
                 opacity: 1 !important;
             }
+            /* Seerr native rating badge adaptation */
+            .arr-fa-seerr-ratings-host {
+                flex-wrap: wrap !important;
+                height: auto !important;
+                row-gap: 4px !important;
+            }
+            #${BADGE_ID}.arr-fa-seerr {
+                position: relative;
+                display: inline-flex;
+                align-items: center;
+                vertical-align: middle;
+                flex-shrink: 0;
+            }
+            #${BADGE_ID}.arr-fa-seerr.arr-fa-seerr-fallback {
+                margin-top: 6px;
+            }
+            #${BADGE_ID}.arr-fa-seerr a.arr-fa-link {
+                display: inline-flex;
+                align-items: center;
+                gap: 5px;
+                padding: 2px 4px;
+                border-radius: 9999px;
+                transition: background-color 0.15s ease, opacity 0.15s ease;
+            }
+            #${BADGE_ID}.arr-fa-seerr a.arr-fa-link:hover {
+                background-color: rgba(255, 255, 255, 0.1);
+                opacity: 1;
+            }
+            #${BADGE_ID}.arr-fa-seerr .arr-fa-icon {
+                vertical-align: middle;
+                margin-right: 0;
+            }
+            #${BADGE_ID}.arr-fa-seerr .arr-fa-score {
+                line-height: 1.2;
+            }
+            #${BADGE_ID}.arr-fa-seerr button.arr-fa-refresh {
+                position: absolute;
+                left: 100%;
+                top: 50%;
+                transform: translateY(-50%);
+                margin-left: 0;
+                padding: 2px 3px;
+                pointer-events: none;
+            }
+            #${BADGE_ID}.arr-fa-seerr:hover button.arr-fa-refresh,
+            #${BADGE_ID}.arr-fa-seerr button.arr-fa-refresh:focus-visible {
+                pointer-events: auto;
+            }
         `;
         document.head.appendChild(style);
     }
@@ -165,13 +218,21 @@
         GM_setValue(CONFIG.cacheKey, JSON.stringify(cache));
     }
 
-    function getCacheKey(meta) {
-        const idPart =
+    function getCacheIdPart(meta) {
+        return (
             meta.imdbId ||
             (meta.tmdbId ? `tmdb-${meta.tmdbId}` : null) ||
             (meta.tvdbId ? `tvdb-${meta.tvdbId}` : null) ||
-            `slug-${meta.slug}`;
-        return `${meta.service}:${idPart}`;
+            `slug-${meta.slug}`
+        );
+    }
+
+    function getCacheKey(meta) {
+        return `${meta.mediaType}:${getCacheIdPart(meta)}`;
+    }
+
+    function getLegacyCacheKey(meta) {
+        return `${meta.service}:${getCacheIdPart(meta)}`;
     }
 
     function isEntryFresh(entry, meta) {
@@ -187,7 +248,32 @@
     }
 
     // ================== ROUTE DETECTION ==================
+    function detectApp() {
+        const host = location.hostname.toLowerCase();
+        if (host.includes('seerr')) return 'seerr';
+        if (host.includes('radarr')) return 'radarr';
+        if (host.includes('sonarr')) return 'sonarr';
+        if (pageWin.Radarr) return 'radarr';
+        if (pageWin.Sonarr) return 'sonarr';
+        if (document.getElementById('__NEXT_DATA__')) return 'seerr';
+        return null;
+    }
+
     function parseRoute(pathname = location.pathname) {
+        const app = detectApp();
+
+        if (app === 'seerr') {
+            const movieMatch = pathname.match(/^\/movie\/(\d+)\/?$/i);
+            if (movieMatch) {
+                return { service: 'seerr', mediaType: 'movie', slug: movieMatch[1], tmdbId: movieMatch[1] };
+            }
+            const tvMatch = pathname.match(/^\/tv\/(\d+)\/?$/i);
+            if (tvMatch) {
+                return { service: 'seerr', mediaType: 'series', slug: tvMatch[1], tmdbId: tvMatch[1] };
+            }
+            return null;
+        }
+
         const movieMatch = pathname.match(/^\/movie\/([^/?#]+)\/?$/i);
         if (movieMatch && !RESERVED_SLUGS.has(movieMatch[1].toLowerCase())) {
             return { service: 'radarr', mediaType: 'movie', slug: decodeURIComponent(movieMatch[1]) };
@@ -199,7 +285,57 @@
         return null;
     }
 
-    // ================== METADATA FROM *ARR API OR DOM ==================
+    // ================== METADATA FROM *ARR / SEERR API OR DOM ==================
+    async function fetchSeerrMetadata(route) {
+        if (!route.tmdbId) return null;
+
+        const endpoint =
+            route.mediaType === 'series'
+                ? `/api/v1/tv/${encodeURIComponent(route.tmdbId)}`
+                : `/api/v1/movie/${encodeURIComponent(route.tmdbId)}`;
+
+        try {
+            const res = await fetch(endpoint, {
+                headers: { Accept: 'application/json' },
+                credentials: 'same-origin',
+            });
+            if (!res.ok) return null;
+
+            const data = await res.json();
+            const title = (data.title || data.name || '').trim();
+            const originalTitle = (data.originalTitle || data.originalName || title).trim();
+            const dateStr = data.releaseDate || data.firstAirDate || '';
+            const yearMatch = String(dateStr).match(/^(\d{4})/);
+            const year = yearMatch ? parseInt(yearMatch[1], 10) : null;
+            const imdbId = data.externalIds?.imdbId || null;
+            const tvdbId = data.externalIds?.tvdbId ? String(data.externalIds.tvdbId) : null;
+
+            if (!title && !imdbId && !data.id) return null;
+
+            return {
+                service: 'seerr',
+                mediaType: route.mediaType,
+                slug: route.slug,
+                title,
+                originalTitle,
+                year,
+                imdbId,
+                tmdbId: String(data.id || route.tmdbId),
+                tvdbId,
+            };
+        } catch (err) {
+            log('Failed reading Seerr API, falling back to DOM:', err);
+            return null;
+        }
+    }
+
+    async function fetchAppMetadata(route) {
+        if (route.service === 'seerr') {
+            return fetchSeerrMetadata(route);
+        }
+        return fetchArrMetadata(route);
+    }
+
     async function fetchArrMetadata(route) {
         const arrGlobal = route.service === 'radarr' ? pageWin.Radarr : pageWin.Sonarr;
         if (!arrGlobal?.apiKey) return null;
@@ -290,17 +426,31 @@
 
         const titleEl =
             document.querySelector('[class*="MovieDetails-title-"], [class*="SeriesDetails-title-"]') ||
+            document.querySelector('.media-title h1') ||
             document.querySelector('h1');
-        const title = titleEl?.textContent?.trim() || '';
+        let title = titleEl?.textContent?.trim() || '';
 
-        const yearEl = document.querySelector('[class*="MovieDetails-year-"], [class*="SeriesDetails-year-"]');
+        const yearEl =
+            document.querySelector('[class*="MovieDetails-year-"], [class*="SeriesDetails-year-"]') ||
+            document.querySelector('.media-title span');
         let year = null;
         if (yearEl) {
             const m = yearEl.textContent.match(/\b(19\d{2}|20\d{2})\b/);
             if (m) year = parseInt(m[1], 10);
         }
+        if (!year && title) {
+            const inlineYear = title.match(/\(\s*(19\d{2}|20\d{2})\s*\)\s*$/);
+            if (inlineYear) {
+                year = parseInt(inlineYear[1], 10);
+            }
+        }
+        if (route.service === 'seerr' && title) {
+            title = title.replace(/\s*\(\s*(?:19\d{2}|20\d{2})\s*\)\s*$/, '').trim();
+        }
 
-        if (!title && !imdbMatch && !tmdbMatch && !tvdbMatch) return null;
+        const tmdbId = tmdbMatch ? tmdbMatch[1] : (route.tmdbId || null);
+
+        if (!title && !imdbMatch && !tmdbId && !tvdbMatch) return null;
 
         return {
             service: route.service,
@@ -310,7 +460,7 @@
             originalTitle: title,
             year,
             imdbId: imdbMatch ? imdbMatch[1] : null,
-            tmdbId: tmdbMatch ? tmdbMatch[1] : null,
+            tmdbId,
             tvdbId: tvdbMatch ? tvdbMatch[1] : null,
         };
     }
@@ -513,7 +663,8 @@
     async function resolveFilmAffinity(meta, forceRefresh = false) {
         const cache = loadCache();
         const key = getCacheKey(meta);
-        const cached = cache[key];
+        const legacyKey = getLegacyCacheKey(meta);
+        const cached = cache[key] || (legacyKey !== key ? cache[legacyKey] : null);
 
         if (!forceRefresh && isEntryFresh(cached, meta)) {
             log('Cache hit:', key, cached);
@@ -571,6 +722,9 @@
         // Do not cache temporary block failures when no faId was resolved
         if (!(result.blocked && !result.faId)) {
             cache[key] = result;
+            if (legacyKey !== key && cache[legacyKey]) {
+                delete cache[legacyKey];
+            }
             saveCache(cache);
         }
 
@@ -625,7 +779,83 @@
         return el.tagName === 'SPAN' && countNonBadgeChildren(el) === 1;
     }
 
-    function findMountTarget(route) {
+    function isSeerrRatingLink(el) {
+        if (!el || el.tagName !== 'A' || el.closest(`#${BADGE_ID}`)) return false;
+        const hasIcon = Boolean(el.querySelector('svg, img'));
+        if (!hasIcon) return false;
+        const text = (el.textContent || '').trim();
+        // Native rating links display short numeric/percent values (e.g. "78%", "8.1", "85% / 92%")
+        return text.length > 0 && text.length <= 24 && /\d/.test(text);
+    }
+
+    function findSeerrMountTarget({ allowFallback = false } = {}) {
+        // 1. Native Overseerr / Jellyseerr / Seerr ratings bar
+        const ratingsRow = document.querySelector('.media-ratings');
+        if (ratingsRow) {
+            const ratingLinks = Array.from(ratingsRow.querySelectorAll('a.media-rating')).filter(
+                (el) => !el.closest(`#${BADGE_ID}`)
+            );
+            const lastRating = ratingLinks[ratingLinks.length - 1] || null;
+            if (lastRating && lastRating.parentElement === ratingsRow) {
+                return { container: ratingsRow, insertAfter: lastRating, isSeerr: true, isFallback: false };
+            }
+            const children = Array.from(ratingsRow.children).filter((el) => el.id !== BADGE_ID);
+            return {
+                container: ratingsRow,
+                insertAfter: children[children.length - 1] || null,
+                isSeerr: true,
+                isFallback: false,
+            };
+        }
+
+        // 2. Resilient provider-link LCA heuristic (covers Tailwind refactors without .media-ratings)
+        const scope = document.querySelector('.media-header, .media-overview, main') || document.body;
+        const candidateLinks = Array.from(
+            scope.querySelectorAll(
+                'a[href*="rottentomatoes.com"], a[href*="imdb.com/title/"], a[href*="themoviedb.org/movie/"], a[href*="themoviedb.org/tv/"], a[href*="myanimelist.net"]'
+            )
+        ).filter(isSeerrRatingLink);
+
+        if (candidateLinks.length >= 2) {
+            const firstEl = candidateLinks[0];
+            const lastEl = candidateLinks[candidateLinks.length - 1];
+            const lca = lowestCommonAncestor(firstEl, lastEl);
+            if (lca && lca !== document.body && lca !== scope) {
+                let lastChild = lastEl;
+                while (lastChild.parentElement && lastChild.parentElement !== lca) {
+                    lastChild = lastChild.parentElement;
+                }
+                if (lastChild.parentElement === lca) {
+                    return { container: lca, insertAfter: lastChild, isSeerr: true, isFallback: false };
+                }
+            }
+        } else if (candidateLinks.length === 1) {
+            const onlyEl = candidateLinks[0];
+            if (onlyEl.parentElement) {
+                return { container: onlyEl.parentElement, insertAfter: onlyEl, isSeerr: true, isFallback: false };
+            }
+        }
+
+        // 3. Delayed fallback for upcoming/obscure titles where Seerr renders no ratings row
+        if (!allowFallback) return null;
+
+        const fallbackSelectors = ['.media-facts', '.media-title', '.media-overview-left'];
+        for (const sel of fallbackSelectors) {
+            const el = document.querySelector(sel);
+            if (el) return { container: el, insertAfter: null, isSeerr: true, isFallback: true };
+        }
+
+        const h1 = document.querySelector('h1');
+        return h1?.parentElement
+            ? { container: h1.parentElement, insertAfter: h1, isSeerr: true, isFallback: true }
+            : null;
+    }
+
+    function findMountTarget(route, options = {}) {
+        if (route.service === 'seerr') {
+            return findSeerrMountTarget(options);
+        }
+
         const headerScope =
             document.querySelector('[class*="MovieDetails-header-"], [class*="SeriesDetails-header-"]') ||
             document;
@@ -703,16 +933,19 @@
         return h1?.parentElement ? { container: h1.parentElement, insertAfter: null } : null;
     }
 
-    function measureSiblingIconHeight(container) {
+    function measureSiblingIconHeight(container, isSeerr = false) {
+        const minH = isSeerr ? 14 : 16;
+        const maxHLimit = isSeerr ? 32 : 36;
+        const fallbackH = isSeerr ? 18 : 24;
         const icons = container.querySelectorAll('svg:not(.arr-fa-icon), img:not(.arr-fa-icon)');
         let maxH = 0;
         for (const icon of icons) {
             const rect = icon.getBoundingClientRect();
-            if (rect.height >= 16 && rect.height <= 36) {
+            if (rect.height >= minH && rect.height <= maxHLimit) {
                 maxH = Math.max(maxH, rect.height);
             }
         }
-        return maxH || 24;
+        return maxH || fallbackH;
     }
 
     function needsLeftSpacing(container, insertAfter) {
@@ -744,7 +977,7 @@
     function renderBadge(target, state, meta, onRefresh) {
         injectStyles();
 
-        const { container, insertAfter } = target;
+        const { container, insertAfter, isSeerr = false, isFallback = false } = target;
 
         let badge = document.getElementById(BADGE_ID);
         if (!badge) {
@@ -760,10 +993,17 @@
             container.appendChild(badge);
         }
 
-        const iconHtml = buildFaIconHtml(measureSiblingIconHeight(container));
+        const iconHtml = buildFaIconHtml(measureSiblingIconHeight(container, isSeerr), isSeerr);
 
         badge.className = '';
-        if (needsLeftSpacing(container, insertAfter)) {
+        if (isSeerr) {
+            badge.classList.add('arr-fa-seerr');
+            if (isFallback) {
+                badge.classList.add('arr-fa-seerr-fallback');
+            } else {
+                container.classList.add('arr-fa-seerr-ratings-host');
+            }
+        } else if (needsLeftSpacing(container, insertAfter)) {
             badge.classList.add('arr-fa-spaced');
         }
         badge.innerHTML = '';
@@ -835,7 +1075,7 @@
 
     // ================== SPA LIFECYCLE ==================
     async function waitForMountAndMeta(route, runId, maxAttempts = 25) {
-        const apiMetaPromise = fetchArrMetadata(route);
+        const apiMetaPromise = fetchAppMetadata(route);
         let apiMeta = null;
         let apiResolved = false;
 
@@ -847,7 +1087,9 @@
         for (let i = 0; i < maxAttempts; i++) {
             if (runId !== activeRunId) return null;
 
-            const target = findMountTarget(route);
+            // Give Seerr's async ratings row ~2s to mount before falling back to header/title
+            const allowFallback = route.service !== 'seerr' || i >= 10;
+            const target = findMountTarget(route, { allowFallback });
             const domMeta = extractDomMetadata(route);
 
             if (target && (apiMeta || (apiResolved && domMeta))) {
@@ -858,9 +1100,16 @@
         }
 
         if (runId !== activeRunId) return null;
-        const target = findMountTarget(route);
+        const target = findMountTarget(route, { allowFallback: true });
         const meta = apiMeta || extractDomMetadata(route);
         return target && meta ? { target, meta } : null;
+    }
+
+    function needsSeerrRelocation(route) {
+        if (route.service !== 'seerr') return false;
+        const badge = document.getElementById(BADGE_ID);
+        if (!badge || !badge.classList.contains('arr-fa-seerr-fallback')) return false;
+        return Boolean(findSeerrMountTarget({ allowFallback: false }));
     }
 
     async function handleRouteChange(forceRefresh = false) {
@@ -874,7 +1123,12 @@
             return;
         }
 
-        if (!forceRefresh && currentPath === lastHandledPath && document.getElementById(BADGE_ID)) {
+        if (
+            !forceRefresh &&
+            currentPath === lastHandledPath &&
+            document.getElementById(BADGE_ID) &&
+            !needsSeerrRelocation(route)
+        ) {
             return;
         }
 
@@ -894,8 +1148,8 @@
         const result = await resolveFilmAffinity(meta, forceRefresh);
         if (runId !== activeRunId) return;
 
-        // Re-query mount target in case React re-rendered the header while loading
-        const liveTarget = findMountTarget(route) || target;
+        // Re-query mount target in case React re-rendered the header or ratings row appeared while loading
+        const liveTarget = findMountTarget(route, { allowFallback: true }) || target;
         renderBadge(liveTarget, { loading: false, ...result }, meta, triggerRefresh);
     }
 
@@ -927,11 +1181,15 @@
 
         window.addEventListener('popstate', scheduleRouteCheck);
 
-        // Fallback if React re-mounts the detail header on the same route
+        // Fallback if React re-mounts the detail header or Seerr's ratings row loads asynchronously
         const observer = new MutationObserver(() => {
             const route = parseRoute(location.pathname);
             if (!route) return;
-            if (location.pathname !== lastHandledPath || !document.getElementById(BADGE_ID)) {
+            if (
+                location.pathname !== lastHandledPath ||
+                !document.getElementById(BADGE_ID) ||
+                needsSeerrRelocation(route)
+            ) {
                 scheduleRouteCheck();
             }
         });

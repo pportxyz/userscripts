@@ -1,12 +1,17 @@
 // ==UserScript==
 // @name         FilmAffinity: Auto-Add a Radarr / Sonarr
 // @namespace    http://tampermonkey.net/
-// @version      2.1
+// @version      2.2
 // @description  Detecta película o serie en FilmAffinity, busca su TMDB/TVDB ID y permite añadirla en 1 clic a Radarr o Sonarr eligiendo la biblioteca de destino.
 // @match        https://www.filmaffinity.com/es/film*.html
 // @grant        GM_xmlhttpRequest
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_registerMenuCommand
 // @connect      radarr.laniakea.wtf
 // @connect      sonarr.laniakea.wtf
+// @downloadURL  https://raw.githubusercontent.com/pportxyz/tampermonkey/main/filmaffinity_buttons.user.js
+// @updateURL    https://raw.githubusercontent.com/pportxyz/tampermonkey/main/filmaffinity_buttons.user.js
 // @license      MIT
 // ==/UserScript==
 
@@ -14,10 +19,12 @@
     'use strict';
 
     // ================== CONFIGURACIÓN ==================
+    // Las API keys se guardan en el almacenamiento local de Violentmonkey/Tampermonkey
+    // (menú del icono del gestor o pestaña "Values") para no guardarlas en el código.
     const CONFIG = {
         radarr: {
             url: 'https://radarr.laniakea.wtf',
-            apiKey: 'PON_AQUI_TU_RADARR_API_KEY',
+            apiKeyStorage: 'radarrApiKey',
             // Déjalo en null para usar automáticamente el primero configurado en Radarr
             qualityProfileId: null,
             rootFolderPath: null,
@@ -25,7 +32,7 @@
         },
         sonarr: {
             url: 'https://sonarr.laniakea.wtf',
-            apiKey: 'PON_AQUI_TU_SONARR_API_KEY',
+            apiKeyStorage: 'sonarrApiKey',
             // Déjalo en null para usar automáticamente el primero configurado en Sonarr
             qualityProfileId: null,
             rootFolderPath: null,
@@ -37,9 +44,40 @@
     const BUTTON_ID = 'arr-auto-button';
     const FOLDER_SELECT_ID = 'arr-folder-select';
 
+    function getApiKey(service) {
+        const key = GM_getValue(CONFIG[service].apiKeyStorage, '');
+        return typeof key === 'string' ? key.trim() : '';
+    }
+
+    function promptApiKey(service) {
+        const label = service === 'sonarr' ? 'Sonarr' : 'Radarr';
+        const current = getApiKey(service);
+        const input = window.prompt(
+            `Introduce tu API Key de ${label} (Ajustes → General → API Key).\nDéjalo vacío para borrarla:`,
+            current
+        );
+        if (input === null) return false;
+        GM_setValue(CONFIG[service].apiKeyStorage, input.trim());
+        return true;
+    }
+
+    if (typeof GM_registerMenuCommand === 'function') {
+        GM_registerMenuCommand('Configurar API Key de Radarr', () => {
+            if (promptApiKey('radarr')) window.location.reload();
+        });
+        GM_registerMenuCommand('Configurar API Key de Sonarr', () => {
+            if (promptApiKey('sonarr')) window.location.reload();
+        });
+    }
+
     // Wrapper de GM_xmlhttpRequest como Promise
     function arrRequest(service, method, endpoint, body = null) {
-        const { url, apiKey } = CONFIG[service];
+        const { url } = CONFIG[service];
+        const apiKey = getApiKey(service);
+        if (!apiKey) {
+            const label = service === 'sonarr' ? 'Sonarr' : 'Radarr';
+            return Promise.reject(new Error(`Falta la API Key de ${label}`));
+        }
         return new Promise((resolve, reject) => {
             GM_xmlhttpRequest({
                 method,
@@ -341,6 +379,18 @@
         inner.appendChild(btn);
         wrapper.appendChild(inner);
         container.appendChild(wrapper);
+
+        if (!getApiKey(meta.service)) {
+            btn.textContent = `🔑 Configurar API Key de ${serviceLabel}`;
+            btn.title = `Haz clic para guardar tu API Key de ${serviceLabel} en Violentmonkey.`;
+            btn.addEventListener('click', (e) => {
+                e.preventDefault();
+                if (promptApiKey(meta.service)) {
+                    window.location.reload();
+                }
+            });
+            return;
+        }
 
         try {
             const [{ match, existing }, rootFolders] = await Promise.all([
