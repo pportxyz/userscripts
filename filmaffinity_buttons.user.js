@@ -10,8 +10,8 @@
 // @grant        GM_registerMenuCommand
 // @connect      radarr.laniakea.wtf
 // @connect      sonarr.laniakea.wtf
-// @downloadURL  https://raw.githubusercontent.com/pportxyz/tampermonkey/main/filmaffinity_buttons.user.js
-// @updateURL    https://raw.githubusercontent.com/pportxyz/tampermonkey/main/filmaffinity_buttons.user.js
+// @downloadURL  https://raw.githubusercontent.com/pportxyz/userscripts/main/filmaffinity_buttons.user.js
+// @updateURL    https://raw.githubusercontent.com/pportxyz/userscripts/main/filmaffinity_buttons.user.js
 // @license      MIT
 // ==/UserScript==
 

@@ -12,8 +12,8 @@
 // @grant        unsafeWindow
 // @connect      query.wikidata.org
 // @connect      www.filmaffinity.com
-// @downloadURL  https://raw.githubusercontent.com/pportxyz/tampermonkey/main/arr_filmaffinity_score.user.js
-// @updateURL    https://raw.githubusercontent.com/pportxyz/tampermonkey/main/arr_filmaffinity_score.user.js
+// @downloadURL  https://raw.githubusercontent.com/pportxyz/userscripts/main/arr_filmaffinity_score.user.js
+// @updateURL    https://raw.githubusercontent.com/pportxyz/userscripts/main/arr_filmaffinity_score.user.js
 // @license      MIT
 // ==/UserScript==
 
