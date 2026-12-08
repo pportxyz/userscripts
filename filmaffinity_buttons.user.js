@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         FilmAffinity: Auto-Add a Radarr / Sonarr
 // @namespace    http://tampermonkey.net/
-// @version      2.4
+// @version      2.5
 // @description  Detecta película o serie en FilmAffinity, busca su TMDB/TVDB ID y permite añadirla en 1 clic a Radarr o Sonarr eligiendo la biblioteca de destino.
 // @match        https://www.filmaffinity.com/es/film*.html
 // @grant        GM_xmlhttpRequest
@@ -115,12 +115,40 @@
         const fullHeader = (document.querySelector('h1#main-title')?.textContent || mainTitleEl.textContent).trim();
         const spanishTitle = mainTitleEl.textContent
             .replace(/\((?:Mini)?[Ss]erie de TV\)/gi, '')
+            .replace(/\s+(?:Mini)?[Ss]erie de TV$/gi, '')
             .trim();
 
-        // Detectar si es serie o película
-        const isTVSchema = Boolean(document.querySelector('[itemtype*="TVSeries"]'));
-        const isTVTitle = /\((?:Mini)?[Ss]erie de TV\)/i.test(fullHeader);
-        const isSeries = isTVSchema || isTVTitle;
+        // Detectar si es serie o película (múltiples señales para resistir cambios de marcado de FA)
+        const isTVMicrodata = Boolean(
+            document.querySelector('[itemtype*="TVSeries"], [itemtype*="TVMiniSeries"]')
+        );
+        const isTVJsonLd = [...document.querySelectorAll('script[type="application/ld+json"]')].some((s) =>
+            /"@type"\s*:\s*"TV(?:Mini)?Series"/i.test(s.textContent || '')
+        );
+        const ogType = document.querySelector('meta[property="og:type"]')?.getAttribute('content') || '';
+        const isTVOg = /tv_show|series/i.test(ogType);
+
+        const tvTextPattern = /\b(?:mini)?serie\s+de\s+tv\b|\btv\s*(?:mini[-\s]?)?series\b/i;
+        const ogTitle = document.querySelector('meta[property="og:title"]')?.getAttribute('content') || '';
+        const typeBadge = document.querySelector('#main-title .type, .movie-type')?.textContent || '';
+        const isTVTitle =
+            tvTextPattern.test(fullHeader) ||
+            tvTextPattern.test(document.title || '') ||
+            tvTextPattern.test(ogTitle) ||
+            tvTextPattern.test(typeBadge);
+
+        const isTVGenre = (() => {
+            const genreDt = [...document.querySelectorAll('dl.movie-info dt')].find(
+                (el) => el.textContent.trim() === 'Género'
+            );
+            const genreDd = genreDt?.nextElementSibling;
+            if (!genreDd) return false;
+            return [...genreDd.querySelectorAll('a')].some((a) =>
+                /^(?:mini)?serie\s+de\s+tv$/i.test(a.textContent.trim())
+            );
+        })();
+
+        const isSeries = isTVMicrodata || isTVJsonLd || isTVOg || isTVTitle || isTVGenre;
 
         // Título original
         const originalTitle = (() => {
@@ -249,21 +277,25 @@
         const style = document.createElement('style');
         style.id = 'arr-auto-styles';
         style.textContent = `
-            #arr-auto-wrapper,
-            #arr-auto-wrapper .add-movie-list-info {
-                height: auto !important;
-                min-height: 0 !important;
-                float: none !important;
-                margin: 0 !important;
-                box-sizing: border-box !important;
-            }
-            #arr-auto-wrapper .add-movie-list-info {
-                padding: 0 !important;
-                width: 100% !important;
+            #arr-auto-wrapper {
                 display: flex !important;
                 flex-direction: column;
                 align-items: stretch;
                 gap: 6px;
+                width: 100% !important;
+                height: auto !important;
+                float: none !important;
+                margin: 0 !important;
+                box-sizing: border-box !important;
+            }
+            #arr-btn-box {
+                width: 100% !important;
+                height: auto !important;
+                min-height: 0 !important;
+                float: none !important;
+                margin: 0 !important;
+                padding: 0 !important;
+                box-sizing: border-box !important;
             }
             #${BUTTON_ID} {
                 display: flex !important;
@@ -274,6 +306,7 @@
                 line-height: 1.25 !important;
                 padding: 6px 10px !important;
                 margin: 0 !important;
+                border: none !important;
                 box-sizing: border-box !important;
                 white-space: normal !important;
                 word-break: break-word;
@@ -324,7 +357,7 @@
     }
 
     // Crea el menú desplegable de bibliotecas compatibles
-    function createFolderSelect(folders, defaultPath, nativeStyle = null, fallbackBg = '') {
+    function createFolderSelect(folders, defaultPath, boxStyle = null, textStyle = null, fallbackBg = '') {
         const paths = folders.map((f) => f.path);
         if (paths.length === 0) return null;
 
@@ -334,17 +367,15 @@
         wrap.id = 'arr-folder-select-wrap';
 
         const bgColor =
-            nativeStyle?.backgroundColor && nativeStyle.backgroundColor !== 'rgba(0, 0, 0, 0)'
-                ? nativeStyle.backgroundColor
+            boxStyle?.backgroundColor && boxStyle.backgroundColor !== 'rgba(0, 0, 0, 0)'
+                ? boxStyle.backgroundColor
                 : fallbackBg || 'transparent';
-        const textColor = nativeStyle?.color || 'inherit';
-        const borderColor = nativeStyle?.borderTopColor || 'rgba(128, 128, 128, 0.45)';
-        const borderWidth = nativeStyle?.borderTopWidth || '1px';
-        const borderStyle =
-            nativeStyle?.borderTopStyle && nativeStyle.borderTopStyle !== 'none'
-                ? nativeStyle.borderTopStyle
-                : 'solid';
-        const borderRadius = nativeStyle?.borderRadius || '0px';
+        const textColor = textStyle?.color || boxStyle?.color || 'inherit';
+        const hasBoxBorder = boxStyle?.borderTopStyle && boxStyle.borderTopStyle !== 'none';
+        const borderColor = hasBoxBorder ? boxStyle.borderTopColor : 'rgba(128, 128, 128, 0.45)';
+        const borderWidth = hasBoxBorder ? boxStyle.borderTopWidth : '1px';
+        const borderStyle = hasBoxBorder ? boxStyle.borderTopStyle : 'solid';
+        const borderRadius = boxStyle?.borderRadius || '0px';
 
         const select = document.createElement('select');
         select.id = FOLDER_SELECT_ID;
@@ -354,7 +385,7 @@
             color: textColor,
             border: `${borderWidth} ${borderStyle} ${borderColor}`,
             borderRadius,
-            fontFamily: nativeStyle?.fontFamily || 'inherit',
+            fontFamily: textStyle?.fontFamily || boxStyle?.fontFamily || 'inherit',
         });
 
         const optionBg = bgColor !== 'transparent' ? bgColor : fallbackBg;
@@ -459,32 +490,38 @@
         const baseUrl = CONFIG[meta.service].url.replace(/\/$/, '');
 
         const nativeBtn = container.querySelector('.add-movie-list-info a, a');
+        const nativeBox = container.querySelector('.add-movie-list-info') || nativeBtn;
         const nativeWrapper = container.querySelector('.add-text-content');
         const cStyle = window.getComputedStyle(container);
-        const nativeStyle = nativeBtn ? window.getComputedStyle(nativeBtn) : null;
+        const boxStyle = nativeBox ? window.getComputedStyle(nativeBox) : null;
+        const textStyle = nativeBtn ? window.getComputedStyle(nativeBtn) : boxStyle;
 
         let padL = 10;
         let padR = 10;
-        let padB = 10;
+        let padB = 0;
         let padT = 8;
-        let minBtnHeight = 34;
+        let minBtnHeight = 32;
 
-        if (nativeBtn) {
+        if (nativeBox) {
             const cRect = container.getBoundingClientRect();
-            const bRect = nativeBtn.getBoundingClientRect();
+            const bRect = nativeBox.getBoundingClientRect();
             if (bRect.width > 0 && cRect.width > 0) {
                 const borderL = parseFloat(cStyle.borderLeftWidth) || 0;
                 const borderR = parseFloat(cStyle.borderRightWidth) || 0;
                 const borderT = parseFloat(cStyle.borderTopWidth) || 0;
                 const cPadL = parseFloat(cStyle.paddingLeft) || 0;
                 const cPadR = parseFloat(cStyle.paddingRight) || 0;
-                const cPadT = parseFloat(cStyle.paddingTop) || 0;
+                const cPadB = parseFloat(cStyle.paddingBottom) || 0;
 
                 padL = Math.max(0, Math.round(bRect.left - cRect.left - borderL - cPadL));
                 padR = Math.max(0, Math.round(cRect.right - bRect.right - borderR - cPadR));
-                const topInset = Math.max(0, Math.round(bRect.top - cRect.top - borderT - cPadT));
-                padB = topInset || 10;
-                minBtnHeight = Math.max(28, Math.round(bRect.height));
+                const totalTopSpace = Math.max(0, Math.round(bRect.top - cRect.top - borderT));
+                padB = Math.max(0, totalTopSpace - cPadB);
+
+                const boxBorderV =
+                    (parseFloat(boxStyle?.borderTopWidth) || 0) +
+                    (parseFloat(boxStyle?.borderBottomWidth) || 0);
+                minBtnHeight = Math.max(26, Math.round(bRect.height - boxBorderV));
 
                 const nativeBottom = nativeWrapper
                     ? nativeWrapper.getBoundingClientRect().bottom
@@ -498,14 +535,11 @@
 
         const wrapper = document.createElement('div');
         wrapper.id = 'arr-auto-wrapper';
-        wrapper.className = 'add-text-content';
-        Object.assign(wrapper.style, {
-            width: '100%',
-            padding: `${padT}px ${padR}px ${padB}px ${padL}px`,
-        });
+        wrapper.style.padding = `${padT}px ${padR}px ${padB}px ${padL}px`;
 
-        const inner = document.createElement('div');
-        inner.className = 'add-movie-list-info';
+        const btnBox = document.createElement('div');
+        btnBox.id = 'arr-btn-box';
+        btnBox.className = 'add-movie-list-info';
 
         const btn = document.createElement('a');
         btn.id = BUTTON_ID;
@@ -514,8 +548,8 @@
         btn.textContent = `⏳ Buscando en ${serviceLabel}...`;
         btn.style.minHeight = `${minBtnHeight}px`;
 
-        inner.appendChild(btn);
-        wrapper.appendChild(inner);
+        btnBox.appendChild(btn);
+        wrapper.appendChild(btnBox);
         container.appendChild(wrapper);
 
         if (!(await getApiKey(meta.service))) {
@@ -563,11 +597,12 @@
             const folderControl = createFolderSelect(
                 rootFolders,
                 defaultFolder,
-                nativeStyle,
+                boxStyle,
+                textStyle,
                 cStyle.backgroundColor
             );
             if (folderControl) {
-                inner.appendChild(folderControl.wrap);
+                wrapper.appendChild(folderControl.wrap);
             }
 
             const extId = meta.isSeries ? `TVDB: ${match.tvdbId}` : `TMDB: ${match.tmdbId}`;
