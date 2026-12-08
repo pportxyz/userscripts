@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         FilmAffinity: Auto-Add a Radarr / Sonarr
 // @namespace    http://tampermonkey.net/
-// @version      2.3
+// @version      2.4
 // @description  Detecta película o serie en FilmAffinity, busca su TMDB/TVDB ID y permite añadirla en 1 clic a Radarr o Sonarr eligiendo la biblioteca de destino.
 // @match        https://www.filmaffinity.com/es/film*.html
 // @grant        GM_xmlhttpRequest
@@ -244,39 +244,147 @@
         return segments.slice(commonPrefixLen).join('/') || segments[segments.length - 1];
     }
 
+    function ensureStyles() {
+        if (document.getElementById('arr-auto-styles')) return;
+        const style = document.createElement('style');
+        style.id = 'arr-auto-styles';
+        style.textContent = `
+            #arr-auto-wrapper,
+            #arr-auto-wrapper .add-movie-list-info {
+                height: auto !important;
+                min-height: 0 !important;
+                float: none !important;
+                margin: 0 !important;
+                box-sizing: border-box !important;
+            }
+            #arr-auto-wrapper .add-movie-list-info {
+                padding: 0 !important;
+                width: 100% !important;
+                display: flex !important;
+                flex-direction: column;
+                align-items: stretch;
+                gap: 6px;
+            }
+            #${BUTTON_ID} {
+                display: flex !important;
+                align-items: center;
+                justify-content: center;
+                width: 100% !important;
+                height: auto !important;
+                line-height: 1.25 !important;
+                padding: 6px 10px !important;
+                margin: 0 !important;
+                box-sizing: border-box !important;
+                white-space: normal !important;
+                word-break: break-word;
+                text-align: center;
+                cursor: pointer;
+            }
+            #arr-folder-select-wrap {
+                position: relative;
+                width: 100%;
+                box-sizing: border-box;
+            }
+            #${FOLDER_SELECT_ID} {
+                appearance: none;
+                -webkit-appearance: none;
+                -moz-appearance: none;
+                width: 100%;
+                box-sizing: border-box;
+                margin: 0;
+                padding: 5px 24px 5px 8px;
+                font-size: 12px;
+                line-height: 1.3;
+                cursor: pointer;
+                text-overflow: ellipsis;
+                overflow: hidden;
+                white-space: nowrap;
+                outline: none;
+                transition: opacity 0.15s ease;
+            }
+            #${FOLDER_SELECT_ID}:hover:not(:disabled) {
+                opacity: 0.85;
+            }
+            #${FOLDER_SELECT_ID}:disabled {
+                opacity: 0.5;
+                cursor: not-allowed;
+            }
+            #arr-folder-select-chevron {
+                position: absolute;
+                right: 8px;
+                top: 50%;
+                transform: translateY(-50%);
+                width: 11px;
+                height: 11px;
+                pointer-events: none;
+                opacity: 0.75;
+            }
+        `;
+        document.head.appendChild(style);
+    }
+
     // Crea el menú desplegable de bibliotecas compatibles
-    function createFolderSelect(folders, defaultPath) {
+    function createFolderSelect(folders, defaultPath, nativeStyle = null, fallbackBg = '') {
         const paths = folders.map((f) => f.path);
         if (paths.length === 0) return null;
 
         const commonPrefixLen = getCommonPrefixLength(paths);
 
+        const wrap = document.createElement('div');
+        wrap.id = 'arr-folder-select-wrap';
+
+        const bgColor =
+            nativeStyle?.backgroundColor && nativeStyle.backgroundColor !== 'rgba(0, 0, 0, 0)'
+                ? nativeStyle.backgroundColor
+                : fallbackBg || 'transparent';
+        const textColor = nativeStyle?.color || 'inherit';
+        const borderColor = nativeStyle?.borderTopColor || 'rgba(128, 128, 128, 0.45)';
+        const borderWidth = nativeStyle?.borderTopWidth || '1px';
+        const borderStyle =
+            nativeStyle?.borderTopStyle && nativeStyle.borderTopStyle !== 'none'
+                ? nativeStyle.borderTopStyle
+                : 'solid';
+        const borderRadius = nativeStyle?.borderRadius || '0px';
+
         const select = document.createElement('select');
         select.id = FOLDER_SELECT_ID;
         select.setAttribute('aria-label', 'Biblioteca de destino');
         Object.assign(select.style, {
-            width: '100%',
-            boxSizing: 'border-box',
-            margin: '0',
-            padding: '4px 6px',
-            fontSize: '12px',
-            lineHeight: '1.3',
-            borderRadius: '4px',
-            border: '1px solid rgba(128, 128, 128, 0.45)',
-            cursor: 'pointer',
-            textOverflow: 'ellipsis',
+            backgroundColor: bgColor,
+            color: textColor,
+            border: `${borderWidth} ${borderStyle} ${borderColor}`,
+            borderRadius,
+            fontFamily: nativeStyle?.fontFamily || 'inherit',
         });
 
+        const optionBg = bgColor !== 'transparent' ? bgColor : fallbackBg;
         for (const path of paths) {
             const opt = document.createElement('option');
             opt.value = path;
             opt.textContent = formatFolderLabel(path, commonPrefixLen);
             opt.title = path;
+            if (optionBg) opt.style.backgroundColor = optionBg;
+            if (textColor && textColor !== 'inherit') opt.style.color = textColor;
             if (defaultPath && normalizePath(path) === normalizePath(defaultPath)) {
                 opt.selected = true;
             }
             select.appendChild(opt);
         }
+
+        const svgNS = 'http://www.w3.org/2000/svg';
+        const chevron = document.createElementNS(svgNS, 'svg');
+        chevron.id = 'arr-folder-select-chevron';
+        chevron.setAttribute('viewBox', '0 0 12 12');
+        chevron.setAttribute('fill', 'none');
+        chevron.setAttribute('aria-hidden', 'true');
+        chevron.style.color = textColor;
+        const pathEl = document.createElementNS(svgNS, 'path');
+        pathEl.setAttribute('d', 'M2.5 4.25L6 7.75L9.5 4.25');
+        pathEl.setAttribute('stroke', 'currentColor');
+        pathEl.setAttribute('stroke-width', '1.6');
+        pathEl.setAttribute('stroke-linecap', 'round');
+        pathEl.setAttribute('stroke-linejoin', 'round');
+        chevron.appendChild(pathEl);
 
         const updateTitle = () => {
             select.title = `Biblioteca de destino: ${select.value}`;
@@ -285,7 +393,9 @@
         select.addEventListener('change', updateTitle);
         select.addEventListener('click', (e) => e.stopPropagation());
 
-        return select;
+        wrap.appendChild(select);
+        wrap.appendChild(chevron);
+        return { wrap, select };
     }
 
     // Añade la película o serie a Radarr/Sonarr
@@ -343,38 +453,66 @@
         const meta = parseFilmAffinity();
         if (!meta) return;
 
+        ensureStyles();
+
         const serviceLabel = meta.isSeries ? 'Sonarr' : 'Radarr';
         const baseUrl = CONFIG[meta.service].url.replace(/\/$/, '');
 
+        const nativeBtn = container.querySelector('.add-movie-list-info a, a');
+        const nativeWrapper = container.querySelector('.add-text-content');
+        const cStyle = window.getComputedStyle(container);
+        const nativeStyle = nativeBtn ? window.getComputedStyle(nativeBtn) : null;
+
+        let padL = 10;
+        let padR = 10;
+        let padB = 10;
+        let padT = 8;
+        let minBtnHeight = 34;
+
+        if (nativeBtn) {
+            const cRect = container.getBoundingClientRect();
+            const bRect = nativeBtn.getBoundingClientRect();
+            if (bRect.width > 0 && cRect.width > 0) {
+                const borderL = parseFloat(cStyle.borderLeftWidth) || 0;
+                const borderR = parseFloat(cStyle.borderRightWidth) || 0;
+                const borderT = parseFloat(cStyle.borderTopWidth) || 0;
+                const cPadL = parseFloat(cStyle.paddingLeft) || 0;
+                const cPadR = parseFloat(cStyle.paddingRight) || 0;
+                const cPadT = parseFloat(cStyle.paddingTop) || 0;
+
+                padL = Math.max(0, Math.round(bRect.left - cRect.left - borderL - cPadL));
+                padR = Math.max(0, Math.round(cRect.right - bRect.right - borderR - cPadR));
+                const topInset = Math.max(0, Math.round(bRect.top - cRect.top - borderT - cPadT));
+                padB = topInset || 10;
+                minBtnHeight = Math.max(28, Math.round(bRect.height));
+
+                const nativeBottom = nativeWrapper
+                    ? nativeWrapper.getBoundingClientRect().bottom
+                    : bRect.bottom;
+                const existingGap = Math.max(0, Math.round(nativeBottom - bRect.bottom));
+                padT = Math.max(0, 8 - existingGap);
+            }
+        }
+
+        container.style.height = 'auto';
+
         const wrapper = document.createElement('div');
+        wrapper.id = 'arr-auto-wrapper';
         wrapper.className = 'add-text-content';
-        wrapper.style.width = '100%';
-        wrapper.style.boxSizing = 'border-box';
+        Object.assign(wrapper.style, {
+            width: '100%',
+            padding: `${padT}px ${padR}px ${padB}px ${padL}px`,
+        });
 
         const inner = document.createElement('div');
         inner.className = 'add-movie-list-info';
-        Object.assign(inner.style, {
-            marginLeft: '0',
-            width: '100%',
-            boxSizing: 'border-box',
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'stretch',
-            gap: '6px',
-        });
 
         const btn = document.createElement('a');
         btn.id = BUTTON_ID;
         btn.href = `${baseUrl}/add/new?term=${encodeURIComponent(meta.title)}`;
         btn.target = '_blank';
         btn.textContent = `⏳ Buscando en ${serviceLabel}...`;
-        Object.assign(btn.style, {
-            display: 'block',
-            width: '100%',
-            boxSizing: 'border-box',
-            textAlign: 'center',
-            cursor: 'pointer',
-        });
+        btn.style.minHeight = `${minBtnHeight}px`;
 
         inner.appendChild(btn);
         wrapper.appendChild(inner);
@@ -383,7 +521,7 @@
         if (!(await getApiKey(meta.service))) {
             btn.href = '#';
             btn.removeAttribute('target');
-            btn.textContent = `🔑 Configurar API Key de ${serviceLabel}`;
+            btn.textContent = `🔑 API Key de ${serviceLabel}`;
             btn.title = `Haz clic para guardar tu API Key de ${serviceLabel} en Violentmonkey.`;
             btn.addEventListener('click', async (e) => {
                 e.preventDefault();
@@ -422,9 +560,14 @@
             }
 
             const defaultFolder = resolveDefaultRootFolder(rootFolders, CONFIG[meta.service].rootFolderPath);
-            const folderSelect = createFolderSelect(rootFolders, defaultFolder);
-            if (folderSelect) {
-                inner.appendChild(folderSelect);
+            const folderControl = createFolderSelect(
+                rootFolders,
+                defaultFolder,
+                nativeStyle,
+                cStyle.backgroundColor
+            );
+            if (folderControl) {
+                inner.appendChild(folderControl.wrap);
             }
 
             const extId = meta.isSeries ? `TVDB: ${match.tvdbId}` : `TMDB: ${match.tmdbId}`;
@@ -435,10 +578,10 @@
                 e.preventDefault();
                 if (btn.dataset.busy === '1') return;
                 btn.dataset.busy = '1';
-                if (folderSelect) folderSelect.disabled = true;
+                if (folderControl) folderControl.select.disabled = true;
                 btn.textContent = `⏳ Añadiendo a ${serviceLabel}...`;
 
-                const chosenFolder = folderSelect?.value || defaultFolder || null;
+                const chosenFolder = folderControl?.select.value || defaultFolder || null;
 
                 try {
                     const added = await addMedia(meta, match, chosenFolder);
@@ -450,14 +593,14 @@
                     if (chosenFolder) {
                         btn.title = `${match.title} (${match.year}) añadido a ${chosenFolder}`;
                     }
-                    if (folderSelect) folderSelect.remove();
+                    if (folderControl) folderControl.wrap.remove();
                     // Reemplazar listener para que el siguiente clic abra la ficha
                     const clone = btn.cloneNode(true);
                     btn.replaceWith(clone);
                 } catch (err) {
                     console.error('[FA -> Arr] Error al añadir:', err);
                     btn.dataset.busy = '0';
-                    if (folderSelect) folderSelect.disabled = false;
+                    if (folderControl) folderControl.select.disabled = false;
                     btn.textContent = `❌ Error (abrir ${serviceLabel})`;
                     btn.title = err.message;
                 }
@@ -467,7 +610,7 @@
             if (/^HTTP (401|403)\b/.test(err.message)) {
                 btn.href = '#';
                 btn.removeAttribute('target');
-                btn.textContent = `🔑 API Key de ${serviceLabel} inválida`;
+                btn.textContent = `🔑 API Key inválida`;
                 btn.title = `${err.message}. Haz clic para volver a configurarla.`;
                 btn.addEventListener('click', async (e) => {
                     e.preventDefault();
