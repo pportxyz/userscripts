@@ -1,12 +1,12 @@
 // ==UserScript==
 // @name         FilmAffinity: Auto-Add a Radarr / Sonarr
 // @namespace    http://tampermonkey.net/
-// @version      2.2
+// @version      2.3
 // @description  Detecta película o serie en FilmAffinity, busca su TMDB/TVDB ID y permite añadirla en 1 clic a Radarr o Sonarr eligiendo la biblioteca de destino.
 // @match        https://www.filmaffinity.com/es/film*.html
 // @grant        GM_xmlhttpRequest
-// @grant        GM_getValue
-// @grant        GM_setValue
+// @grant        GM.getValue
+// @grant        GM.setValue
 // @grant        GM_registerMenuCommand
 // @connect      radarr.laniakea.wtf
 // @connect      sonarr.laniakea.wtf
@@ -44,39 +44,39 @@
     const BUTTON_ID = 'arr-auto-button';
     const FOLDER_SELECT_ID = 'arr-folder-select';
 
-    function getApiKey(service) {
-        const key = GM_getValue(CONFIG[service].apiKeyStorage, '');
+    async function getApiKey(service) {
+        const key = await GM.getValue(CONFIG[service].apiKeyStorage, '');
         return typeof key === 'string' ? key.trim() : '';
     }
 
-    function promptApiKey(service) {
+    async function promptApiKey(service) {
         const label = service === 'sonarr' ? 'Sonarr' : 'Radarr';
-        const current = getApiKey(service);
+        const current = await getApiKey(service);
         const input = window.prompt(
             `Introduce tu API Key de ${label} (Ajustes → General → API Key).\nDéjalo vacío para borrarla:`,
             current
         );
         if (input === null) return false;
-        GM_setValue(CONFIG[service].apiKeyStorage, input.trim());
+        await GM.setValue(CONFIG[service].apiKeyStorage, input.trim());
         return true;
     }
 
     if (typeof GM_registerMenuCommand === 'function') {
-        GM_registerMenuCommand('Configurar API Key de Radarr', () => {
-            if (promptApiKey('radarr')) window.location.reload();
+        GM_registerMenuCommand('Configurar API Key de Radarr', async () => {
+            if (await promptApiKey('radarr')) window.location.reload();
         });
-        GM_registerMenuCommand('Configurar API Key de Sonarr', () => {
-            if (promptApiKey('sonarr')) window.location.reload();
+        GM_registerMenuCommand('Configurar API Key de Sonarr', async () => {
+            if (await promptApiKey('sonarr')) window.location.reload();
         });
     }
 
     // Wrapper de GM_xmlhttpRequest como Promise
-    function arrRequest(service, method, endpoint, body = null) {
+    async function arrRequest(service, method, endpoint, body = null) {
         const { url } = CONFIG[service];
-        const apiKey = getApiKey(service);
+        const apiKey = await getApiKey(service);
         if (!apiKey) {
             const label = service === 'sonarr' ? 'Sonarr' : 'Radarr';
-            return Promise.reject(new Error(`Falta la API Key de ${label}`));
+            throw new Error(`Falta la API Key de ${label}`);
         }
         return new Promise((resolve, reject) => {
             GM_xmlhttpRequest({
@@ -380,13 +380,17 @@
         wrapper.appendChild(inner);
         container.appendChild(wrapper);
 
-        if (!getApiKey(meta.service)) {
+        if (!(await getApiKey(meta.service))) {
+            btn.href = '#';
+            btn.removeAttribute('target');
             btn.textContent = `🔑 Configurar API Key de ${serviceLabel}`;
             btn.title = `Haz clic para guardar tu API Key de ${serviceLabel} en Violentmonkey.`;
-            btn.addEventListener('click', (e) => {
+            btn.addEventListener('click', async (e) => {
                 e.preventDefault();
-                if (promptApiKey(meta.service)) {
-                    window.location.reload();
+                e.stopPropagation();
+                if (await promptApiKey(meta.service)) {
+                    wrapper.remove();
+                    init();
                 }
             });
             return;
@@ -460,6 +464,21 @@
             });
         } catch (err) {
             console.error('[FA -> Arr] Error en lookup:', err);
+            if (/^HTTP (401|403)\b/.test(err.message)) {
+                btn.href = '#';
+                btn.removeAttribute('target');
+                btn.textContent = `🔑 API Key de ${serviceLabel} inválida`;
+                btn.title = `${err.message}. Haz clic para volver a configurarla.`;
+                btn.addEventListener('click', async (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (await promptApiKey(meta.service)) {
+                        wrapper.remove();
+                        init();
+                    }
+                });
+                return;
+            }
             btn.textContent = `🔍 ${serviceLabel} (manual)`;
             btn.title = `Lookup fallido: ${err.message}. Haz clic para buscar manualmente.`;
         }
